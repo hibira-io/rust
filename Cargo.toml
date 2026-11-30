@@ -1,6 +1,6 @@
 [package]
 name = "hibira"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "Hibira server SDK: Pusher-protocol realtime (trigger, channel auth, webhooks), waiting rooms with Axum and Actix middleware, Chat API, Approvals and Live Chat verified visitors"
 license = "MIT"
