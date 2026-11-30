@@ -233,3 +233,69 @@ fn guard_passes_a_signed_user() {
         other => panic!("{other:?}"),
     }
 }
+
+fn probe_returning(
+    status: Result<u16, String>,
+    calls: std::sync::Arc<std::sync::Mutex<Vec<(String, u128)>>>,
+) -> hibira::waiting_room::Probe {
+    std::sync::Arc::new(move |url, timeout| {
+        calls.lock().unwrap().push((url, timeout.as_millis()));
+        let status = status.clone();
+        Box::pin(async move { status })
+    })
+}
+
+#[tokio::test]
+async fn fail_open_lets_visitors_through_when_the_waiting_page_is_down() {
+    let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut g = Guard::new("key-fo", SECRET, "presale");
+    g.now = Some(NOW);
+    g.fail_open = true;
+    g.probe = Some(probe_returning(Ok(522), calls.clone()));
+    let uri: Uri = "/drop".parse().unwrap();
+    let h = headers(&[("host", "shop.test")]);
+    assert_eq!(
+        g.decide_with_fail_open(&Method::GET, &uri, &h, true).await,
+        None
+    );
+    assert_eq!(
+        g.decide_with_fail_open(&Method::POST, &uri, &h, true).await,
+        None
+    );
+    assert_eq!(
+        *calls.lock().unwrap(),
+        vec![(
+            "https://ws.hibira.io/waitroom/key-fo/presale".to_string(),
+            1500
+        )]
+    );
+}
+
+#[tokio::test]
+async fn fail_open_keeps_the_queue_when_up_and_treats_errors_as_down() {
+    let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let uri: Uri = "/drop".parse().unwrap();
+    let h = headers(&[("host", "shop.test")]);
+
+    let mut up = Guard::new("key-up", SECRET, "presale");
+    up.fail_open = true;
+    up.probe = Some(probe_returning(Ok(200), calls.clone()));
+    assert!(matches!(
+        up.decide_with_fail_open(&Method::GET, &uri, &h, true).await,
+        Some(Decision::Redirect { .. })
+    ));
+
+    let mut err = Guard::new("key-err", SECRET, "presale");
+    err.fail_open = true;
+    err.probe = Some(probe_returning(Err("timed out".into()), calls.clone()));
+    assert!(!err.reachable().await);
+
+    let mut off = Guard::new("key-off", SECRET, "presale");
+    off.probe = Some(probe_returning(Ok(503), calls.clone()));
+    assert!(matches!(
+        off.decide_with_fail_open(&Method::GET, &uri, &h, true)
+            .await,
+        Some(Decision::Redirect { .. })
+    ));
+    assert_eq!(calls.lock().unwrap().len(), 2);
+}

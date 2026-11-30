@@ -91,6 +91,15 @@ For any other framework, `Guard::decide(method, uri, headers, https)` returns
 place per signed-in customer, set `guard.user` to return
 `waiting_room::sign_user(secret, room, user_id, ttl, None)`.
 
+Set `guard.fail_open = true` to let visitors without a pass through when the
+waiting page can't be reached. Before sending a visitor to the queue, the
+middleware checks the room's status URL (`guard.fail_open_timeout`, 1.5 s by
+default, cached for 15 s); a timeout, network error or 5xx lets the request
+through with an `Extension<FailOpen>` and no `Pass`. It is off by default, so
+the queue stays strict unless you choose availability over order. Other
+frameworks can call `guard.decide_with_fail_open(...)`, which returns `None`
+for such requests.
+
 ## Chat API
 
 ```rust,ignore
@@ -146,7 +155,7 @@ For a single-page app, return `identity(...)` as JSON and call
 `hibira` 是 [Hibira](https://hibira.io) 的 Rust 伺服器端 SDK：
 
 - **即時（Pusher 協定）**：發送事件、私有與 presence 頻道授權、pusher-js `signin()`、驗證 webhook。
-- **等候室**：驗證訪客從託管排隊頁帶回的簽名 pass，提供 Axum 與 Actix Web middleware；其他框架可用 `Guard::decide()`。
+- **等候室**：驗證訪客從託管排隊頁帶回的簽名 pass，提供 Axum 與 Actix Web middleware；其他框架可用 `Guard::decide()`。設定 `fail_open = true` 後，若 Hibira 排隊頁連不上（逾時、網路錯誤或 5xx），訪客會直接放行（`FailOpen` extension），預設關閉。
 - **Chat API**：建立對話、發訊息、讀取歷史、標記已讀。
 - **Approvals**：發出需要人決定的請求並等待結果，`verify_callback()` 驗證 callback 簽名。
 - **Live Chat**：`identity()`、`script_tag()` 讓登入使用者以驗證過的身分聊天。

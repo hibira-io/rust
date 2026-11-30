@@ -97,6 +97,44 @@ mod axum_tests {
     }
 }
 
+mod axum_fail_open_tests {
+    use super::*;
+    use axum::body::Body;
+    use axum::http::Request;
+    use axum::routing::get;
+    use axum::Extension;
+    use hibira::waiting_room::FailOpen;
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn lets_visitors_in_when_the_waiting_page_is_down() {
+        let mut g = Guard::new("key-axum-fo", SECRET, "presale");
+        g.fail_open = true;
+        g.probe = Some(Arc::new(|_, _| Box::pin(async { Ok(503) })));
+        let app = axum::Router::new()
+            .route(
+                "/drop",
+                get(|Extension(f): Extension<FailOpen>| async move { format!("{f:?}") }),
+            )
+            .layer(axum::middleware::from_fn_with_state(
+                Arc::new(g),
+                axum_guard,
+            ));
+        let res = app
+            .oneshot(
+                Request::get("/drop")
+                    .header("host", "shop.test")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), 200);
+        let body = axum::body::to_bytes(res.into_body(), 1024).await.unwrap();
+        assert_eq!(&body[..], b"FailOpen");
+    }
+}
+
 mod actix_tests {
     use super::*;
     use actix_web::{middleware::from_fn, test, web, App, HttpResponse};
