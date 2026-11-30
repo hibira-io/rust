@@ -6,8 +6,16 @@
 //! visitor brings back is checked, stored in the HttpOnly cookie
 //! `hibira_wr_<room>` and removed from the URL. This matches
 //! `@hibira-io/waiting-room/server`, the Go module and the framework packages.
+//!
+//! With [`Guard::fail_open`] (off by default), a visitor without a pass is let
+//! through when the waiting page can't be reached (timeout, network error or
+//! 5xx); the request then carries a [`FailOpen`] extension and no [`Pass`].
 
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::collections::HashMap;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
@@ -205,6 +213,58 @@ pub fn waiting_room_url(o: &UrlOptions<'_>) -> String {
     url
 }
 
+/// The default time [`Guard::reachable`] waits for the waiting page.
+pub const DEFAULT_FAIL_OPEN_TIMEOUT: Duration = Duration::from_millis(1500);
+const PROBE_CACHE: Duration = Duration::from_secs(15);
+
+/// A boxed future, as returned by a [`Probe`].
+pub type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
+
+/// Returns the HTTP status of a GET to the URL within the timeout, or an
+/// error for a network failure or timeout. Set [`Guard::probe`] to replace
+/// the default (reqwest, with the `client` feature).
+pub type Probe = Arc<dyn Fn(String, Duration) -> BoxFuture<Result<u16, String>> + Send + Sync>;
+
+/// Request extension marking a request let in without a pass because the
+/// waiting page couldn't be reached.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FailOpen;
+
+fn probes() -> &'static Mutex<HashMap<String, (bool, Instant)>> {
+    static PROBES: OnceLock<Mutex<HashMap<String, (bool, Instant)>>> = OnceLock::new();
+    PROBES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Forgets the cached reachability checks (for tests).
+pub fn forget_probes() {
+    if let Ok(mut p) = probes().lock() {
+        p.clear();
+    }
+}
+
+#[cfg(feature = "client")]
+fn default_probe(url: String, timeout: Duration) -> BoxFuture<Result<u16, String>> {
+    Box::pin(async move {
+        let client = reqwest::Client::builder()
+            .timeout(timeout)
+            .connect_timeout(timeout)
+            .build()
+            .map_err(|e| e.to_string())?;
+        let res = client
+            .get(&url)
+            .header("accept", "application/json")
+            .send()
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(res.status().as_u16())
+    })
+}
+
+#[cfg(not(feature = "client"))]
+fn default_probe(_url: String, _timeout: Duration) -> BoxFuture<Result<u16, String>> {
+    Box::pin(async { Err("fail-open needs the `client` feature or Guard::probe".to_string()) })
+}
+
 /// Protects pages with one waiting room.
 #[derive(Clone, Default)]
 pub struct Guard {
@@ -224,6 +284,13 @@ pub struct Guard {
     pub user: Option<std::sync::Arc<dyn Fn(&HeaderMap) -> Option<String> + Send + Sync>>,
     /// Unix seconds; defaults to now (for tests).
     pub now: Option<i64>,
+    /// Let visitors without a pass through when the waiting page can't be
+    /// reached (timeout, network error or 5xx). Off by default.
+    pub fail_open: bool,
+    /// How long the fail-open check waits; defaults to [`DEFAULT_FAIL_OPEN_TIMEOUT`].
+    pub fail_open_timeout: Option<Duration>,
+    /// Replaces the HTTP check used for fail-open (for tests).
+    pub probe: Option<Probe>,
 }
 
 impl std::fmt::Debug for Guard {
@@ -273,6 +340,63 @@ impl Guard {
         self.cookie_name
             .clone()
             .unwrap_or_else(|| format!("hibira_wr_{}", self.room))
+    }
+
+    /// True when the room's status URL answers below 500 within the timeout.
+    /// The answer is kept for 15 seconds per room.
+    pub async fn reachable(&self) -> bool {
+        let host = self
+            .host
+            .as_deref()
+            .unwrap_or(DEFAULT_HOST)
+            .trim_end_matches('/');
+        let url = format!(
+            "{host}/waitroom/{}/{}",
+            utf8_percent_encode(&self.app_key, PATH_SEGMENT),
+            utf8_percent_encode(&self.room, PATH_SEGMENT)
+        );
+        if let Some((up, until)) = probes().lock().ok().and_then(|p| p.get(&url).copied()) {
+            if Instant::now() < until {
+                return up;
+            }
+        }
+        let timeout = self.fail_open_timeout.unwrap_or(DEFAULT_FAIL_OPEN_TIMEOUT);
+        let fut = match &self.probe {
+            Some(p) => p(url.clone(), timeout),
+            None => default_probe(url.clone(), timeout),
+        };
+        let up = matches!(fut.await, Ok(status) if status < 500);
+        if let Ok(mut p) = probes().lock() {
+            p.insert(url, (up, Instant::now() + PROBE_CACHE));
+        }
+        up
+    }
+
+    /// True when fail-open is on and `decision` would send a visitor without
+    /// a pass to the queue or refuse them, so [`Guard::reachable`] decides.
+    pub fn needs_fail_open_check(&self, decision: &Decision) -> bool {
+        self.fail_open
+            && match decision {
+                Decision::Allow(_) => false,
+                Decision::Deny => true,
+                Decision::Redirect { set_cookie, .. } => set_cookie.is_none(),
+            }
+    }
+
+    /// Like [`Guard::decide`], then applies fail-open: returns `None` when the
+    /// request should go through without a pass.
+    pub async fn decide_with_fail_open(
+        &self,
+        method: &Method,
+        uri: &Uri,
+        headers: &HeaderMap,
+        https: bool,
+    ) -> Option<Decision> {
+        let decision = self.decide(method, uri, headers, https);
+        if self.needs_fail_open_check(&decision) && !self.reachable().await {
+            return None;
+        }
+        Some(decision)
     }
 
     /// Works out what to do with a request. `https` is whether the request
@@ -376,7 +500,14 @@ pub async fn axum_guard(
 ) -> axum::response::Response {
     use axum::response::IntoResponse;
     let https = request.uri().scheme_str() == Some("https");
-    match guard.decide(request.method(), request.uri(), request.headers(), https) {
+    let Some(decision) = guard
+        .decide_with_fail_open(request.method(), request.uri(), request.headers(), https)
+        .await
+    else {
+        request.extensions_mut().insert(FailOpen);
+        return next.run(request).await;
+    };
+    match decision {
         Decision::Allow(pass) => {
             request.extensions_mut().insert(pass);
             next.run(request).await
@@ -438,7 +569,14 @@ pub async fn actix_guard<B: actix_web::body::MessageBody + 'static>(
             headers.append(k, v);
         }
     }
-    let response = match guard.decide(&method, &uri, &headers, https) {
+    let Some(decision) = guard
+        .decide_with_fail_open(&method, &uri, &headers, https)
+        .await
+    else {
+        request.extensions_mut().insert(FailOpen);
+        return Ok(next.call(request).await?.map_into_left_body());
+    };
+    let response = match decision {
         Decision::Allow(pass) => {
             request.extensions_mut().insert(pass);
             return Ok(next.call(request).await?.map_into_left_body());
