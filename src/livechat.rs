@@ -5,7 +5,7 @@ use serde::Serialize;
 use crate::signing::hmac_sha256_hex;
 
 /// The Live Chat widget script.
-pub const SCRIPT_URL: &str = "https://chat.hibira.io/w/v1.js";
+pub const SCRIPT_URL: &str = "https://api.hibira.io/live-chat/w/v1.js";
 
 /// hex(HMAC-SHA256(identity secret, user ID)): the widget's `data-user-hash`.
 pub fn user_hash(identity_secret: &str, user_id: &str) -> String {

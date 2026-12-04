@@ -90,7 +90,7 @@ fn live_chat() {
     assert_eq!(
         tag,
         format!(
-            r#"<script async src="https://chat.hibira.io/w/v1.js" data-workspace="ws_1" data-launcher="none" data-user-id="42" data-user-hash="{h}" data-user-name="A &quot;B&quot; &lt;c&gt;" nonce="n1"></script>"#
+            r#"<script async src="https://api.hibira.io/live-chat/w/v1.js" data-workspace="ws_1" data-launcher="none" data-user-id="42" data-user-hash="{h}" data-user-name="A &quot;B&quot; &lt;c&gt;" nonce="n1"></script>"#
         )
     );
     assert_eq!(script_tag(&ScriptOptions::default()), "");
