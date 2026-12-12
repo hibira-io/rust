@@ -120,6 +120,63 @@ chat.mark_read("order-1042", "buyer-7", 12).await?;
 `system_message`, `user_conversations` and `request` (any other route) cover
 the rest. See the [reference](https://hibira.io/chat-api/reference).
 
+## Chat in your own database (Preview)
+
+`hibira::localchat` is a chat backend that keeps conversations and messages
+in **your** database (PostgreSQL, MySQL / MariaDB or SQLite). Hibira only
+carries realtime hints: each change is written in one transaction together
+with an outbox row, and the outbox worker publishes `{"seq":12,"from":"7","rev":31}`
+to `private-chat.{conversation}` / `private-chat-user.{user}`. Message text
+never goes through Hibira; clients load it from your API. There is no
+fallback to the hosted Chat API above.
+
+It serves the routes of the shared chat spec (v1.1, `spec/openapi.yaml` in
+[hibira-io/chat-ui](https://github.com/hibira-io/chat-ui)) and passes its
+conformance suite on all three databases, so `@hibira-io/chat-ui` and the
+mobile UI kits work against it unchanged.
+
+```toml
+hibira = { version = "0.3", features = ["localchat-postgres", "axum"] } # or localchat-mysql, localchat-sqlite, actix
+```
+
+```rust,ignore
+use std::sync::Arc;
+use hibira::localchat::{axum::{channel_auth, router, IdentityFn}, Config, Scope, Service, SqlxStore, User, WorkerOptions};
+
+let config = hibira::Config::from_env()?;
+let client = Arc::new(hibira::Client::new(config.clone()));
+let chat = Arc::new(Service::new(SqlxStore::new(pool), Config::default())?);
+chat.migrate().await?; // or create the tables of `localchat::schema()` with your migrations
+
+// who is signed in: your session or token lookup
+let identity: IdentityFn = Arc::new(|parts| Box::pin(async move {
+    Ok(session_user(parts).map(|id| Scope::new(User::new(id))))
+}));
+
+// publish committed changes (run one or more; rows are leased)
+let worker = chat.clone();
+tokio::spawn(async move { worker.run_outbox(WorkerOptions::default(), client.as_ref(), std::future::pending()).await });
+
+let app = axum::Router::new()
+    .nest("/api/chat", router(chat.clone(), identity.clone()))
+    .route("/broadcasting/auth", channel_auth(chat, identity, config));
+```
+
+Actix Web: `hibira::localchat::actix::scope("/api/chat", chat, identity)` and
+`actix::channel_auth(...)`. Non-members get 404 (never 403), removed members
+lose API and channel access at once, sends are idempotent by `client_id`, and
+`Config` has the policy hook (`authorize`), display names (`names`), tenancy,
+rate limits and a `removed` callback (to terminate the user's connections).
+Other frameworks call `Service::handle(scope, Request { .. })` and implement
+the `Store` trait over their own database layer.
+
+| | Tested |
+| --- | --- |
+| Rust | stable (sqlx 0.9) |
+| Databases | PostgreSQL 16, MySQL 8.4 / MariaDB 10.11, SQLite 3 |
+| Web | Axum 0.8, Actix Web 4 |
+| Spec | chat spec 1.1, 17/17 conformance |
+
 ## Approvals
 
 ```rust,ignore
@@ -159,4 +216,5 @@ For a single-page app, return `identity(...)` as JSON and call
 - **Chat API**：建立對話、發訊息、讀取歷史、標記已讀。
 - **Approvals**：發出需要人決定的請求並等待結果，`verify_callback()` 驗證 callback 簽名。
 - **Live Chat**：`identity()`、`script_tag()` 讓登入使用者以驗證過的身分聊天。
+- **聊天資料存在自己的資料庫（Preview）**：`localchat` 把對話與訊息存在你的 PostgreSQL / MySQL / SQLite，Hibira 只送即時通知（seq/rev/from，不含訊息內容）。每個變更與 outbox 在同一個 transaction 寫入，worker 再發布；不會自動改用託管 Chat API。提供 sqlx store 與 Axum / Actix 路由，通過共用規格 17/17 測試。
 - 安裝：`hibira = { version = "0.1", features = ["axum"] }`，設定 `HIBIRA_APP_ID` / `HIBIRA_KEY` / `HIBIRA_SECRET`。關閉 `client` feature 時沒有任何網路程式碼。

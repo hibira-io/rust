@@ -23,3 +23,56 @@ jobs:
         run: cargo test --no-default-features
       - name: Package contents
         run: cargo package --list
+
+  localchat:
+    # Customer-managed chat against real databases: the shared HTTP
+    # conformance suite from hibira-io/chat-ui on SQLite, PostgreSQL and
+    # MySQL, served by examples/localchat_server.rs (sqlx + Axum).
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: chat
+          POSTGRES_PASSWORD: chat
+          POSTGRES_DB: chat
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U chat" --health-interval 5s --health-timeout 5s --health-retries 10
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: chat
+          MYSQL_DATABASE: chat
+          MYSQL_USER: chat
+          MYSQL_PASSWORD: chat
+        ports: ["3306:3306"]
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -pchat" --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: cargo build --example localchat_server --features localchat-sqlite,localchat-postgres,localchat-mysql,axum
+      - name: Fetch the shared conformance suite
+        run: |
+          git clone --depth 1 https://github.com/hibira-io/chat-ui.git /tmp/chat-ui
+          if [ ! -f /tmp/chat-ui/spec/conformance/conformance.test.mjs ]; then
+            # spec v1.1 not merged yet: use its pull request branch
+            git -C /tmp/chat-ui fetch --depth 1 origin claude/project-thread-48u3zc
+            git -C /tmp/chat-ui checkout FETCH_HEAD
+          fi
+      - name: Conformance suite on SQLite, PostgreSQL and MySQL
+        run: |
+          for url in "sqlite:/tmp/conformance.db" "postgres://chat:chat@127.0.0.1:5432/chat" "mysql://chat:chat@127.0.0.1:3306/chat"; do
+            echo "::group::$url"
+            rm -f /tmp/conformance.db*
+            DATABASE_URL="$url" ADDR=127.0.0.1:8090 target/debug/examples/localchat_server & pid=$!
+            for i in $(seq 1 100); do curl -s -o /dev/null http://127.0.0.1:8090/api/chat/me && break; sleep 0.2; done
+            CHAT_BASE_URL=http://127.0.0.1:8090/api/chat CHAT_TOKEN_A=token-a CHAT_TOKEN_B=token-b CHAT_TOKEN_C=token-c CHAT_TOKEN_T=token-t \
+              CHAT_AUTH_URL=http://127.0.0.1:8090/broadcasting/auth node --test /tmp/chat-ui/spec/conformance/conformance.test.mjs
+            kill $pid; wait $pid 2>/dev/null || true
+            echo "::endgroup::"
+          done

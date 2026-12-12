@@ -20,6 +20,16 @@ client = ["dep:reqwest"]
 axum = ["dep:axum"]
 ## Waiting room middleware for Actix Web.
 actix = ["dep:actix-web"]
+## Customer-managed chat (Preview): the chat backend over your own database.
+## Bring a `Store` (the sqlx features below, or a framework package).
+localchat = ["dep:jiff", "dep:rand"]
+## The `Store` for a sqlx PostgreSQL pool.
+localchat-postgres = ["localchat", "sqlx/postgres", "_localchat-sqlx"]
+## The `Store` for a sqlx MySQL / MariaDB pool.
+localchat-mysql = ["localchat", "sqlx/mysql", "_localchat-sqlx"]
+## The `Store` for a sqlx SQLite pool (bundles SQLite).
+localchat-sqlite = ["localchat", "sqlx/sqlite", "_localchat-sqlx"]
+_localchat-sqlx = ["dep:sqlx", "dep:tokio", "dep:chrono"]
 
 [dependencies]
 base64 = "0.22"
@@ -37,9 +47,15 @@ cookie = "0.18"
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"], optional = true }
 axum = { version = "0.8", default-features = false, optional = true }
 actix-web = { version = "4.9", default-features = false, features = ["cookies"], optional = true }
+jiff = { version = "1", features = ["serde"], optional = true }
+rand = { version = "0.9", optional = true }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "json", "chrono"], optional = true }
+chrono = { version = "0.4", default-features = false, features = ["std"], optional = true }
+tokio = { version = "1", features = ["time", "macros"], optional = true }
 
 [dev-dependencies]
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "io-util"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "io-util", "time"] }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite", "postgres", "mysql", "mysql-rsa"] }
 tower = { version = "0.5", features = ["util"] }
 axum = { version = "0.8", default-features = false, features = ["tokio", "http1"] }
 actix-web = { version = "4.9", default-features = false, features = ["macros", "cookies"] }
@@ -48,3 +64,7 @@ actix-rt = "2"
 [package.metadata.docs.rs]
 all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
+
+[[example]]
+name = "localchat_server"
+required-features = ["localchat-sqlite", "localchat-postgres", "localchat-mysql", "axum", "client"]

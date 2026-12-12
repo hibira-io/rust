@@ -8,6 +8,10 @@ pub mod realtime;
 pub mod signing;
 pub mod waiting_room;
 
+#[cfg(feature = "localchat")]
+#[cfg_attr(docsrs, doc(cfg(feature = "localchat")))]
+pub mod localchat;
+
 #[cfg(feature = "client")]
 mod chat;
 #[cfg(feature = "client")]
