@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0
 
 - Customer-managed chat (Preview): `localchat` serves the shared chat spec 1.1 over your own database, with Hibira carrying only hints. Stores for sqlx PostgreSQL / MySQL / SQLite pools (`localchat-postgres`, `localchat-mysql`, `localchat-sqlite`), Axum and Actix Web routers with channel auth, a transactional outbox with a leased worker, and the `Store` trait for other database layers.
 - Live Chat's widget script now loads from `https://api.hibira.io/live-chat/w/v1.js`, Live Chat's new address. The old `https://chat.hibira.io/w/v1.js` keeps working; sites with a Content Security Policy should allow `https://api.hibira.io`.
