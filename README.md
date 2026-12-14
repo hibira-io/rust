@@ -19,7 +19,7 @@ steps.
 
 ```toml
 [dependencies]
-hibira = { version = "0.1", features = ["axum"] } # or "actix"
+hibira = { version = "0.3", features = ["axum"] } # or "actix"
 ```
 
 Features: `client` (default: the HTTP client, using reqwest with rustls),
@@ -217,4 +217,4 @@ For a single-page app, return `identity(...)` as JSON and call
 - **Approvals**：發出需要人決定的請求並等待結果，`verify_callback()` 驗證 callback 簽名。
 - **Live Chat**：`identity()`、`script_tag()` 讓登入使用者以驗證過的身分聊天。
 - **聊天資料存在自己的資料庫（Preview）**：`localchat` 把對話與訊息存在你的 PostgreSQL / MySQL / SQLite，Hibira 只送即時通知（seq/rev/from，不含訊息內容）。每個變更與 outbox 在同一個 transaction 寫入，worker 再發布；不會自動改用託管 Chat API。提供 sqlx store 與 Axum / Actix 路由，通過共用規格 17/17 測試。
-- 安裝：`hibira = { version = "0.1", features = ["axum"] }`，設定 `HIBIRA_APP_ID` / `HIBIRA_KEY` / `HIBIRA_SECRET`。關閉 `client` feature 時沒有任何網路程式碼。
+- 安裝：`hibira = { version = "0.3", features = ["axum"] }`，設定 `HIBIRA_APP_ID` / `HIBIRA_KEY` / `HIBIRA_SECRET`。關閉 `client` feature 時沒有任何網路程式碼。
